@@ -98,7 +98,7 @@ button:disabled{opacity:.45;cursor:default}
     <input id="bpm" type="number" min="20" max="300" step="1" value="91"><span class="unit">BPM</span>
     <span class="sep"></span>
     <span class="glab">조</span>
-    <select id="keySel" title="악보의 조. 음 높이는 그대로 두고 조표만 바뀝니다">
+    <select id="keySel" title="악보의 조. 음 높이는 그대로 두고 조표만 바뀝니다. 곡을 다른 키로 올리거나 내리려면 아래 키 옮기기를 쓰세요">
       <optgroup label="장조">
         <option value="C">C 장조</option>
         <option value="G">G 장조</option>
@@ -165,6 +165,27 @@ button:disabled{opacity:.45;cursor:default}
       <button id="delBtn" class="ghost">지우기</button>
       <button id="moveVoice" class="ghost">다른 줄로</button>
       <button id="undoBtn" class="ghost">되돌리기</button>
+    </span>
+    <span class="sep"></span>
+    <span class="grp" id="moveKeyBox">
+      <span class="glab">키 옮기기</span>
+      <button id="keyDown" title="곡 전체를 반음 내리기 · Shift를 누르고 클릭하면 한 옥타브" aria-label="곡 전체 반음 내리기">－</button>
+      <select id="moveKey" title="곡 전체를 고른 키로 옮깁니다. 음·코드·조표가 함께 움직입니다" aria-label="옮길 키">
+        <option value="">어느 키로?</option>
+        <option value="0">C</option>
+        <option value="1">C♯ · D♭</option>
+        <option value="2">D</option>
+        <option value="3">D♯ · E♭</option>
+        <option value="4">E</option>
+        <option value="5">F</option>
+        <option value="6">F♯ · G♭</option>
+        <option value="7">G</option>
+        <option value="8">G♯ · A♭</option>
+        <option value="9">A</option>
+        <option value="10">A♯ · B♭</option>
+        <option value="11">B</option>
+      </select>
+      <button id="keyUp" title="곡 전체를 반음 올리기 · Shift를 누르고 클릭하면 한 옥타브" aria-label="곡 전체 반음 올리기">＋</button>
     </span>
     <span class="sep"></span>
     <span class="grp">
@@ -262,6 +283,7 @@ import { MIC_ROLES, microphoneTarget, planMicrophoneTake, validateMicrophoneTake
    ABC 스튜디오 - ABC 표기법을 피아노롤로 열고 다시 ABC로 저장
    ========================================================= */
 import { PPQ, WHOLE, BASE, LETTERS, SHARP_ORDER, FLAT_ORDER, FIFTH, MODE, VCOLORS, DIMNOTE, LOMIDI, HIMIDI, NROWS, GL, GR, GC, GT, GB, SB, BASE_PX, BASE_ROW, NOTE_KO, BLACK, clamp, gcd, S, barTicks, unitTicks, secPerTick, keyInfo, scalePitchClasses, mkVoice, parseABC, lenStr, pitchStr, toABC, voiceBody } from "./score.js";
+import { semitonesTo, planMove } from "./transpose.js";
 import { detectPitch, renderMono16k, pitchTrack, medianFilter, scaleSet, snapToScale, trackToNotes } from "./pitch.js";
 /* ===================== 상태 조작 ===================== */
 function pushUndo(){
@@ -317,9 +339,11 @@ function loadScore(text){
   S.sourceABC=text; S.sourceNormalized=toABC();
   buildTabs(); sync();
 }
+let shownText = '';
 function sync(){
   const normalized = toABC();
   document.getElementById('abc').value = S.sourceABC && normalized===S.sourceNormalized ? S.sourceABC : normalized;
+  shownText = document.getElementById('abc').value;
   let cnt = 0; for(const v of S.voices) cnt += v.notes.length;
   document.getElementById('status').textContent =
     S.meta.K + ' 조 · ' + S.meta.M[0] + '/' + S.meta.M[1] + ' 박자 · 음 ' + cnt + '개 · 코드 ' + S.chords.length + '개';
@@ -927,6 +951,40 @@ function setKey(v){
   sync();
 }
 $('keySel').onchange = e => setKey(e.target.value);
+/* Moving the open score rewrites the text box, so text pasted there but not
+   loaded yet would be lost, and undo does not know about it. */
+function hasUnloadedText(){
+  if($('abc').value === shownText) return false;
+  flash('텍스트 칸에 아직 안 불러온 악보가 있어요. <b>붙여넣은 텍스트 불러오기</b>를 먼저 눌러 주세요');
+  return true;
+}
+function moveKey(semis){
+  if(hasUnloadedText()) return;
+  if(!S.voices.some(v => v.notes.length) && !S.chords.length){ flash('옮길 음이 없어요'); return; }
+  const plan = planMove(semis);
+  if(plan.error === 'range'){ flash('건반 끝을 벗어나서 더 옮길 수 없어요'); return; }
+  if(plan.error){ flash('이 악보는 옮기면 음이나 곡 구조 표시가 달라질 수 있어서 그대로 뒀어요'); return; }
+  if(S.playing) stopPlay();
+  pushUndo();
+  const before = S.meta.K;
+  plan.apply();
+  S.scrollY -= semis * S.rowH; clampScroll();
+  syncKeySelect(); sync();
+  const n = Math.abs(semis), dir = semis > 0 ? '위로' : '아래로';
+  const amount = n === 12 ? '한 옥타브' : '반음 ' + n + '개';
+  flash('곡 전체를 <b>' + amount + ' ' + dir + '</b> 옮겼어요');
+  if(before !== S.meta.K) $('hint').append(' · ' + before + ' → ' + S.meta.K);
+}
+$('moveKey').onchange = e => {
+  const target = e.target.value; e.target.value = ''; e.target.blur();
+  if(target === '' || hasUnloadedText()) return;
+  const semis = semitonesTo(S.meta.K, +target);
+  if(semis === null) flash('조표가 없는 악보예요. 위에서 <b>조</b>를 먼저 고르거나 －/＋로 옮겨 주세요');
+  else if(semis === 0) flash('이미 그 키예요');
+  else moveKey(semis);
+};
+$('keyDown').onclick = e => moveKey(e.shiftKey ? -12 : -1);
+$('keyUp').onclick   = e => moveKey(e.shiftKey ? 12 : 1);
 $('tools').onclick = e => {
   const b = e.target.closest('button'); if(!b) return;
   for(const x of $('tools').children) x.classList.toggle('on', x === b);

@@ -61,6 +61,8 @@ function mkVoice(id, idx){
 }
 
 /* ===================== ABC 읽기 ===================== */
+/* Lines that start with one of these are fields, even between music lines. */
+const BODY_FIELDS = 'VKLMQTIWwsmPNRrU';
 function parseABC(text){
   const warns = [];
   const lines = String(text).replace(/\r/g,'').split('\n');
@@ -96,7 +98,7 @@ function parseABC(text){
     const line = stripComment(raw);
     if(!line.trim()) continue;
     const m = /^([A-Za-z]):(.*)$/.exec(line);
-    if(m && (!inBody || 'VKLMQTIWwsm'.indexOf(m[1]) >= 0)){
+    if(m && (!inBody || BODY_FIELDS.includes(m[1]))){
       const f = m[1], val = m[2].trim();
       if(f === 'X') meta.X = val;
       else if(f === 'T'){ if(!meta.T) meta.T = val; }
@@ -421,4 +423,4 @@ function voiceBody(v, withChords, bars, uT, bT, ki){
 }
 
 
-export { PPQ, WHOLE, BASE, LETTERS, SHARP_ORDER, FLAT_ORDER, FIFTH, MODE, VCOLORS, DIMNOTE, LOMIDI, HIMIDI, NROWS, GL, GR, GC, GT, GB, SB, BASE_PX, BASE_ROW, NOTE_KO, BLACK, clamp, gcd, S, barTicks, unitTicks, secPerTick, keyInfo, scalePitchClasses, mkVoice, parseABC, lenStr, pitchStr, toABC, voiceBody };
+export { PPQ, WHOLE, BASE, BODY_FIELDS, LETTERS, SHARP_ORDER, FLAT_ORDER, FIFTH, MODE, VCOLORS, DIMNOTE, LOMIDI, HIMIDI, NROWS, GL, GR, GC, GT, GB, SB, BASE_PX, BASE_ROW, NOTE_KO, BLACK, clamp, gcd, S, barTicks, unitTicks, secPerTick, keyInfo, scalePitchClasses, mkVoice, parseABC, lenStr, pitchStr, toABC, voiceBody };
