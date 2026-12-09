@@ -218,3 +218,78 @@ test('triple accidentals are never written', () => {
     if (moved !== null) assert.doesNotMatch(moved, /\^{3}|_{3}/, `${key} ${d}`);
   }
 });
+
+test('a key change in one voice cannot hide a note past the keyboard in another', () => {
+  for (const top of ["b''4|", "{b''}C4|"]) {
+    const text = H + `K:C\nV: Vocal\nC4|[K:F]F4|\nV: Ins\n${top}\n`;
+    assert.equal(move(text, 2), 'range', top);
+    assert.notEqual(move(text, 1), 'range', top);
+    assert.notEqual(move(text, -2), 'range', 'the other direction is free');
+  }
+  assert.equal(move(H + 'K:C\nV: Vocal\nC4|[K:F]F4|\nV: Ins\nB,,,,4|\n', -2), 'range', 'A0 is the lowest key');
+});
+
+test('octave marks and extra accidentals count towards the end of the keyboard', () => {
+  assert.equal(move(H + "K:C ^C\n% verse\nc''4|\n", 12), 'range');
+  assert.equal(move(H + "K:C ^C\n% verse\nc'4|\n", 12), H + "K:C ^C\n% verse\nc''4|\n");
+  assert.equal(move(H + "K:G#\n% verse\nb4|\n", 1), 'unsafe');
+  for (const mark of ['K:C octave=1', 'K:C clef=treble+8', 'K:C transpose=12', 'V: Vocal octave=1\nK:C', '%%MIDI transpose 12\nK:C', 'K:none octave=1']) {
+    assert.equal(move(H + `${mark}\nc''4|\n`, 1), 'range', mark);
+    assert.notEqual(move(H + `${mark}\nc'4|\n`, 12), 'unsafe', mark);
+  }
+  assert.equal(move(H + 'K:C clef=treble-8\nC4|\n', 2), H + 'K:D clef=treble-8\nD4|\n');
+  assert.equal(move(H + 'K:C clef=bass-8\nA,,,4|\n', -1), 'range');
+  // The same holds once the score has been edited, or was written by the editor.
+  open(H + "K:C octave=1\nc''4|\n");
+  assert.deepEqual(move(toABC(), 1), 'range');
+  open(H + "K:C octave=1\nc''4|\n");
+  S.meta.Q = { unit: [1, 4], bpm: 99 };
+  assert.deepEqual(planMove(1), { error: 'range' });
+  assert.equal(planMove(-1).error, undefined);
+  open(H + "K:C ^C\nc''4|\n");
+  S.meta.Q = { unit: [1, 4], bpm: 99 };
+  assert.deepEqual(planMove(12), { error: 'range' });
+  // No refusal without a reason: notes already low may go up, and a natural sign overrules the key.
+  assert.equal(move(H + 'K:C octave=-2\n% verse\nC,,4|\n', 2), H + 'K:D octave=-2\n% verse\nD,,4|\n');
+  assert.equal(move(H + "K:Bb\n% verse\n_c'''4|\n", 1), H + "K:B\n% verse\n=c'''4|\n");
+});
+
+test('words that would be read as notes stop the move', () => {
+  const body = 'K:C\nC4|\n';
+  for (const words of ['w: la la\\\na bad cab\n', 'w: la\n+: a bad cab\n', '%%begintext\na bad cab\n%%endtext\n', '\nDance again\n', '[verse]\n',
+    '가사 a\n', '\nX:2\nT:Two\nK:G\nG4|\n', 'C:Abba\n'])
+    for (const d of [2, 12]) assert.equal(move(H + body + words, d), 'unsafe', words);
+  assert.equal(move(H + 'K:C\n|:C4\nC:|\nw: la la\n!trill!D4|"^slow"E4|[r:remark]T.uvE4 y|\n', 2),
+    H + 'K:D\n|:D4\nD:|\nw: la la\n!trill!E4|"^slow"F4|[r:remark]T.uvF4 y|\n');
+  assert.equal(move('%%begintext\na bad cab\n%%endtext\n' + H + body, 2), '%%begintext\na bad cab\n%%endtext\n' + H + 'K:D\nD4|\n', 'a block above the music is left as it is');
+});
+
+test('chords spelled out in words move', () => {
+  assert.equal(move(H + 'K:C\n"A minor"A2"C major"C2|\n', 2), H + 'K:D\n"B minor"B2"D major"D2|\n');
+  for (const tail of [' major', ' minor', 'minor', ' Major 7', ' minor 7', ' MINOR', ' diminished', ' augmented', ' suspended 4', ' dominant 7'])
+    for (const bass of ['', '/E']) assert.equal(transposeChord('C' + tail + bass, 2, 'C'), 'D' + tail + (bass && '/F#'));
+});
+
+test('the buttons move the open score and undo brings it back', () => {
+  const page = read('js/abc_studio/index.html').replace(/\r/g, '');
+  const cut = (from, to) => { const a = page.indexOf(from), b = page.indexOf(to, a); assert.ok(a > 0 && b > a, from); return page.slice(a, b); };
+  const code = cut('function pushUndo(){', 'function loadScore(') + cut('function moveKey(semis){', "$('tools').onclick");
+  const els = {}, $ = id => els[id] ??= { append() {} }, said = [];
+  const nothing = () => {};
+  new Function('S', '$', 'document', 'planMove', 'semitonesTo', 'flash', 'clamp', 'stopPlay', 'clampScroll', 'syncKeySelect', 'sync', 'buildTabs', code + '\nthis.doUndo = doUndo;')
+    .call(els, S, $, { getElementById: $ }, planMove, semitonesTo, t => said.push(t), v => v, nothing, nothing, nothing, nothing, nothing);
+  const source = read('docs/examples/aegukga-source.abc');
+  open(source); S.undo = []; S.scrollY = 0;
+  els.moveKey.onchange({ target: { value: '0', blur: nothing } });
+  assert.equal(shown(), transposeABC(source, 3));
+  els.keyDown.onclick({ shiftKey: true });
+  assert.equal(shown(), transposeABC(source, -9));
+  els.keyUp.onclick({ shiftKey: false });
+  assert.equal(shown(), transposeABC(source, -8));
+  for (let i = 0; i < 3; i++) els.doUndo();
+  assert.equal(shown(), source);
+  open(H + "K:C octave=1\nc''4|\n");
+  els.keyUp.onclick({ shiftKey: false });
+  assert.equal(S.undo.length, 0, 'a refused move leaves nothing to undo');
+  assert.match(said.at(-1), /건반 끝/);
+});

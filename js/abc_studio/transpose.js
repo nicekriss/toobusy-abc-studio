@@ -12,6 +12,12 @@ const PLAIN_KEY_RE = /^\s*[A-G][#b♯♭]?\s*(?:m|(?:maj|min|ion|dor|phr|lyd|mix
 const isUnkeyed = k => /^\s*(none|hp)/i.test(String(k || ''));
 /* "K:C ^F" or "K:clef=bass" say more, or less, than a tonic and a mode. */
 const isPlainKey = k => PLAIN_KEY_RE.test(k.replace(/\b[a-z]{2,}=(?:"[^"]*"|\S+)/gi, ''));
+/* keyInfo() stops at seven sharps or flats and reads only the tonic and the
+   mode. True when that is the whole signature. */
+function isKnownKey(k){
+  const m = KEY_RE.exec(k);
+  return !!m && isPlainKey(k) && keyInfo(m[2] + m[4]).n + 7 * ACC[m[3]] === keyInfo(k).n;
+}
 
 function keyTonic(kstr){
   if(isUnkeyed(kstr)) return null;
@@ -31,12 +37,10 @@ function semitonesTo(kstr, targetPc){
 function keyChoices(kstr, semis){
   const src = String(kstr || 'C');
   if(mod(semis, 12) === 0) return [{key:src, steps:7 * semis / 12}];
-  if(isUnkeyed(src) || !isPlainKey(src)) return [];
+  if(isUnkeyed(src) || !isKnownKey(src)) return [];
   const m = KEY_RE.exec(src), L = m[2].toUpperCase(), a = ACC[m[3]];
   const fifths = FIFTH[L] + 7 * a;
   const modeOffset = keyInfo(src).n - fifths;
-  // keyInfo stops at seven sharps or flats, so a key beyond that has no known mode offset.
-  if(keyInfo(m[2] + m[4]).n - FIFTH[L] !== modeOffset) return [];
   const target = 60 + BASE[L] + a + semis, choices = [];
   for(const letter of LETTERS) for(const acc of [0, 1, -1]){
     if(mod(BASE[letter] + acc - target, 12)) continue;
@@ -69,7 +73,8 @@ function transposeRoot(letter, accidental, semis, steps, flats){
 }
 /* "F#m7/C#" moves both names. Text that is not a chord (N.C., Chorus) is left alone. */
 const CHORD_RE = new RegExp('^(\\(?)([A-G])([#b♯♭]?)('
-  + '(?:[Mm]aj|MAJ|[Mm]in|MIN|[Mm]a|[Mm]i|[Hh]?[Dd]im|[Aa]ug|[Ss]us|[Aa]dd|[Aa]lt|[Oo]mit|[Dd]om|no'
+  + '(?:[Mm]ajor|[Mm]inor|[Dd]iminished|[Aa]ugmented|[Ss]uspended|[Dd]ominant|MAJOR|MINOR'
+  + '|[Mm]aj|MAJ|[Mm]in|MIN|[Mm]a|[Mm]i|[Hh]?[Dd]im|[Aa]ug|[Ss]us|[Aa]dd|[Aa]lt|[Oo]mit|[Dd]om|no'
   + '|o(?=$|[\\d/()\\s])|[mM]|[-+°øØ△Δ:,()\\s]|[#b♯♭]?\\d+|/[#b♯♭]?\\d+)*)(?:/\\s*([A-G])([#b♯♭]?)(\\s*\\)?))?$');
 function moveChord(text, semis, steps, flats){
   const m = CHORD_RE.exec(text);
@@ -83,15 +88,44 @@ function transposeChord(text, semis, kstr){
   return moveChord(text, semis, moved ? moved.steps : null, flats);
 }
 
+/* How far a player that follows octave=, transpose= or an octave clef may
+   sound from the written pitch. The editor itself ignores all three. */
+function soundingShifts(text){
+  const shifts = [0];
+  for(const m of text.matchAll(/\b(octave|transpose)\s*=?\s*([-+]?\d+)/gi)) shifts.push(+m[2] * (/^o/i.test(m[1]) ? 12 : 1));
+  for(const m of text.matchAll(/\b(?:treble|alto|tenor|bass)\d?([-+^_])8/gi)) shifts.push(/[+^]/.test(m[1]) ? 12 : -12);
+  return shifts;
+}
+/* Only the end the song is moving towards matters. */
+const pastEnd = (p, semis) => semis > 0 ? p > HIMIDI : p < LOMIDI;
+/* True when a moved note could pass the end of the keyboard. Which voice a key
+   change belongs to is read differently by different programs, so a note
+   without its own accidental is tried under every signature in the song. */
+function leavesKeyboard(written, keys, shifts, semis){
+  const signatures = keys.map(k => {
+    const {acc} = keyInfo(k), exact = /^\s*none\s*$/i.test(k) || isKnownKey(k);
+    return L => exact ? [acc[L]] : [-2, 2];
+  });
+  return written.some(({letter, oct, acc}) => {
+    const accs = acc !== null ? [acc] : signatures.flatMap(of => of(letter));
+    return accs.some(a => shifts.some(shift => pastEnd(12 * (oct + 1) + BASE[letter] + a + shift, semis)));
+  });
+}
+/* Letters that mean nothing in ABC music: the line is prose, not notes. */
+const PROSE_RE = /[h-tw]|[^\x00-\x7f]/;
+
 /* Rewrites only pitches, chord names and K: fields, all by one interval
    (`semis` semitones over `steps` staff steps). Using the same interval for
    every key in the song keeps the result right whether a key change is read
-   as belonging to one voice or to all of them. */
+   as belonging to one voice or to all of them.
+   Returns {text} or {error:'range' | 'unsafe'}. */
 function rewrite(text, semis, steps, flats){
   let failed = false, inBody = false;
+  const written = [], keys = [];
   function moveKeyField(value){
     const to = keyChoices(value, semis).find(c => c.steps === steps);
     if(!to) failed = true;
+    keys.push(to ? to.key : value);
     return to ? to.key : value;
   }
   function pitch(marks, ch, marksOct){
@@ -100,14 +134,16 @@ function rewrite(text, semis, steps, flats){
     for(const c of marksOct) oct += c === "'" ? 1 : -1;
     const pos = oct * 7 + LETTERS.indexOf(L) + steps;
     const letter = LETTERS[mod(pos, 7)], o = Math.floor(pos / 7);
-    let out = '';
+    let out = '', acc = null;
     if(marks){
       let a = 0;
       for(const c of marks) a = c === '^' ? a + 1 : c === '_' ? a - 1 : 0;
       const b = a + semis - (12 * (o - oct) + BASE[letter] - BASE[L]);
       if(Math.abs(b) > 2) failed = true;
+      acc = b;
       out = b > 0 ? '^'.repeat(b) : b < 0 ? '_'.repeat(-b) : '=';
     }
+    written.push({letter, oct:o, acc});
     return out + (o >= 5 ? letter.toLowerCase() + "'".repeat(o - 5) : letter + ','.repeat(4 - o));
   }
   function music(s){
@@ -119,6 +155,7 @@ function rewrite(text, semis, steps, flats){
         return t.replace(name, () => moveChord(name, semis, steps, flats));
       }
       if(field) return field === 'K' ? '[K:' + moveKeyField(value) + ']' : t;
+      if(!ch && PROSE_RE.test(t) && !/^[!+]/.test(t)) failed = true;
       return ch ? pitch(marks, ch, marksOct) : t;
     });
   }
@@ -130,6 +167,8 @@ function rewrite(text, semis, steps, flats){
     }
     const line = raw.slice(0, cut), rest = raw.slice(cut);
     const m = /^([A-Za-z]):([\s\S]*)$/.exec(line);
+    // Text blocks, continued lyrics and a second tune hold words that would be read as notes.
+    if(inBody && (/^%%begin/i.test(raw) || /^\+:/.test(line) || (m && (BODY_FIELDS.includes(m[1]) ? /\\\s*$/ : /^[^|:]/).test(m[2])))) failed = true;
     if(m && (!inBody || BODY_FIELDS.includes(m[1]))){
       if(m[1] !== 'K') return raw;
       inBody = true;
@@ -137,7 +176,9 @@ function rewrite(text, semis, steps, flats){
     }
     return inBody ? music(line) + rest : raw;
   });
-  return failed || !inBody ? null : lines.join('\n');
+  if(failed || !inBody) return {error:'unsafe'};
+  if(leavesKeyboard(written, keys, soundingShifts(text), semis)) return {error:'range'};
+  return {text:lines.join('\n')};
 }
 
 function sameScore(a, b, semis){
@@ -149,17 +190,20 @@ function sameScore(a, b, semis){
 /* The editor skips {grace notes}. Read as ordinary notes they can be checked too. */
 const withGraceNotes = text => parseABC(String(text).replace(/[{}]/g, ' '));
 
-/* The rewritten text is only trusted after reading it back. Returns null when
-   the text cannot be moved this way. */
-function transposeABC(text, semis){
+/* The rewritten text is only trusted after reading it back. */
+function moveText(text, semis){
   const plain = parseABC(text), full = withGraceNotes(text);
-  if(!canTranspose(full.voices, semis)) return null;
+  if(!canTranspose(full.voices, semis)) return {error:'range'};
+  let error = 'unsafe';
   for(const {key, steps} of keyChoices(plain.meta.K, semis)){
     const out = rewrite(text, semis, steps, keyInfo(key).n < 0);
-    if(out !== null && sameScore(plain, parseABC(out), semis) && sameScore(full, withGraceNotes(out), semis)) return out;
+    if(out.error === 'range') error = 'range';
+    if(!out.error && sameScore(plain, parseABC(out.text), semis) && sameScore(full, withGraceNotes(out.text), semis)) return out;
   }
-  return null;
+  return {error};
 }
+/* The moved text, or null when the text cannot be moved this way. */
+const transposeABC = (text, semis) => moveText(text, semis).text ?? null;
 
 /* Nothing is clamped: squeezing notes against the edge of the keyboard would
    bend the melody, so an impossible move is refused. */
@@ -180,9 +224,13 @@ function transposeScore(score, semis){
 function planMove(semis){
   const normalized = toABC();
   const source = S.sourceABC && normalized === S.sourceNormalized ? S.sourceABC : null;
-  if(!canTranspose(S.voices, semis) || (source && !canTranspose(withGraceNotes(source).voices, semis))) return {error:'range'};
-  const text = source ? transposeABC(source, semis) : null;
-  if(text !== null) return {apply(){
+  if(!canTranspose(S.voices, semis)) return {error:'range'};
+  // K:none has no text route, so its octave marks are looked at here.
+  const shifts = soundingShifts(source ?? normalized);
+  if(S.voices.some(v => v.notes.some(n => shifts.some(shift => pastEnd(n.p + semis + shift, semis))))) return {error:'range'};
+  const {text, error} = moveText(source ?? normalized, semis);
+  if(error === 'range') return {error};
+  if(source && text !== undefined) return {apply(){
     const moved = parseABC(text);
     for(const v of S.voices) for(const n of v.notes) n.p += semis;
     S.chords = moved.chords; S.meta.K = moved.meta.K;
@@ -190,7 +238,7 @@ function planMove(semis){
   }};
   // Writing the score out again is only harmless when the editor wrote it in the first place.
   const tidy = t => t.replace(/\r/g, '').trim();
-  if(source && tidy(source) !== tidy(normalized)) return {error:'unsafe'};
+  if(source && tidy(source) !== tidy(normalized)) return {error};
   if(!transposeKey(S.meta.K, semis) && !isUnkeyed(S.meta.K)) return {error:'unsafe'};
   return {apply(){ transposeScore(S, semis); }};
 }
