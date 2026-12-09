@@ -339,9 +339,11 @@ function loadScore(text){
   S.sourceABC=text; S.sourceNormalized=toABC();
   buildTabs(); sync();
 }
+let shownText = '';
 function sync(){
   const normalized = toABC();
   document.getElementById('abc').value = S.sourceABC && normalized===S.sourceNormalized ? S.sourceABC : normalized;
+  shownText = document.getElementById('abc').value;
   let cnt = 0; for(const v of S.voices) cnt += v.notes.length;
   document.getElementById('status').textContent =
     S.meta.K + ' 조 · ' + S.meta.M[0] + '/' + S.meta.M[1] + ' 박자 · 음 ' + cnt + '개 · 코드 ' + S.chords.length + '개';
@@ -949,7 +951,15 @@ function setKey(v){
   sync();
 }
 $('keySel').onchange = e => setKey(e.target.value);
+/* Moving the open score rewrites the text box, so text pasted there but not
+   loaded yet would be lost, and undo does not know about it. */
+function hasUnloadedText(){
+  if($('abc').value === shownText) return false;
+  flash('텍스트 칸에 아직 안 불러온 악보가 있어요. <b>붙여넣은 텍스트 불러오기</b>를 먼저 눌러 주세요');
+  return true;
+}
 function moveKey(semis){
+  if(hasUnloadedText()) return;
   if(!S.voices.some(v => v.notes.length) && !S.chords.length){ flash('옮길 음이 없어요'); return; }
   const plan = planMove(semis);
   if(plan.error === 'range'){ flash('건반 끝을 벗어나서 더 옮길 수 없어요'); return; }
@@ -967,7 +977,7 @@ function moveKey(semis){
 }
 $('moveKey').onchange = e => {
   const target = e.target.value; e.target.value = ''; e.target.blur();
-  if(target === '') return;
+  if(target === '' || hasUnloadedText()) return;
   const semis = semitonesTo(S.meta.K, +target);
   if(semis === null) flash('조표가 없는 악보예요. 위에서 <b>조</b>를 먼저 고르거나 －/＋로 옮겨 주세요');
   else if(semis === 0) flash('이미 그 키예요');

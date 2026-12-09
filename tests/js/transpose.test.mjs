@@ -266,20 +266,31 @@ test('words that would be read as notes stop the move', () => {
 
 test('chords spelled out in words move', () => {
   assert.equal(move(H + 'K:C\n"A minor"A2"C major"C2|\n', 2), H + 'K:D\n"B minor"B2"D major"D2|\n');
-  for (const tail of [' major', ' minor', 'minor', ' Major 7', ' minor 7', ' MINOR', ' diminished', ' augmented', ' suspended 4', ' dominant 7'])
+  for (const tail of [' major', ' minor', 'minor', ' Major 7', ' minor 7', ' MINOR', ' diminished', ' augmented', ' suspended 4', ' dominant 7', '7SUS4', 'SUS2', 'DIM7', 'AUG', 'ADD9', 'MAJ7', 'MIN7'])
     for (const bass of ['', '/E']) assert.equal(transposeChord('C' + tail + bass, 2, 'C'), 'D' + tail + (bass && '/F#'));
 });
 
 test('the buttons move the open score and undo brings it back', () => {
   const page = read('js/abc_studio/index.html').replace(/\r/g, '');
   const cut = (from, to) => { const a = page.indexOf(from), b = page.indexOf(to, a); assert.ok(a > 0 && b > a, from); return page.slice(a, b); };
-  const code = cut('function pushUndo(){', 'function loadScore(') + cut('function moveKey(semis){', "$('tools').onclick");
+  const code = cut('function pushUndo(){', 'function loadScore(') + cut('function hasUnloadedText(){', "$('tools').onclick");
   const els = {}, $ = id => els[id] ??= { append() {} }, said = [];
   const nothing = () => {};
-  new Function('S', '$', 'document', 'planMove', 'semitonesTo', 'flash', 'clamp', 'stopPlay', 'clampScroll', 'syncKeySelect', 'sync', 'buildTabs', code + '\nthis.doUndo = doUndo;')
+  new Function('S', '$', 'document', 'planMove', 'semitonesTo', 'flash', 'clamp', 'stopPlay', 'clampScroll', 'syncKeySelect', 'sync', 'buildTabs', 'let shownText;' + code + '\nthis.doUndo = doUndo; this.synced = t => { shownText = t; };')
     .call(els, S, $, { getElementById: $ }, planMove, semitonesTo, t => said.push(t), v => v, nothing, nothing, nothing, nothing, nothing);
   const source = read('docs/examples/aegukga-source.abc');
   open(source); S.undo = []; S.scrollY = 0;
+  els.abc = { value: source }; els.synced(source);
+  els.abc.value = 'X:1\nK:C\n% pasted, not loaded\nC4|\n';
+  for (const press of [() => els.keyUp.onclick({}), () => els.keyDown.onclick({ shiftKey: true }),
+    () => els.moveKey.onchange({ target: { value: '0', blur: nothing } }), () => els.moveKey.onchange({ target: { value: '9', blur: nothing } })]) {
+    said.length = 0; press();
+    assert.match(said.join(), /불러오기/);
+    assert.equal(said.length, 1);
+    assert.equal(shown(), source);
+    assert.equal(S.undo.length, 0);
+  }
+  els.abc.value = source;
   els.moveKey.onchange({ target: { value: '0', blur: nothing } });
   assert.equal(shown(), transposeABC(source, 3));
   els.keyDown.onclick({ shiftKey: true });

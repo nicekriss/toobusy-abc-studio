@@ -73,8 +73,8 @@ function transposeRoot(letter, accidental, semis, steps, flats){
 }
 /* "F#m7/C#" moves both names. Text that is not a chord (N.C., Chorus) is left alone. */
 const CHORD_RE = new RegExp('^(\\(?)([A-G])([#b♯♭]?)('
-  + '(?:[Mm]ajor|[Mm]inor|[Dd]iminished|[Aa]ugmented|[Ss]uspended|[Dd]ominant|MAJOR|MINOR'
-  + '|[Mm]aj|MAJ|[Mm]in|MIN|[Mm]a|[Mm]i|[Hh]?[Dd]im|[Aa]ug|[Ss]us|[Aa]dd|[Aa]lt|[Oo]mit|[Dd]om|no'
+  + '(?:[Mm]ajor|[Mm]inor|[Dd]iminished|[Aa]ugmented|[Ss]uspended|[Dd]ominant|MAJOR|MINOR|DIM|AUG|ADD'
+  + '|[Mm]aj|MAJ|[Mm]in|MIN|[Mm]a|[Mm]i|[Hh]?[Dd]im|[Aa]ug|[Ss]us|SUS|[Aa]dd|[Aa]lt|[Oo]mit|[Dd]om|no'
   + '|o(?=$|[\\d/()\\s])|[mM]|[-+°øØ△Δ:,()\\s]|[#b♯♭]?\\d+|/[#b♯♭]?\\d+)*)(?:/\\s*([A-G])([#b♯♭]?)(\\s*\\)?))?$');
 function moveChord(text, semis, steps, flats){
   const m = CHORD_RE.exec(text);
