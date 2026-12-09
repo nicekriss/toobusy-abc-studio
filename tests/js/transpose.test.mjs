@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { S, keyInfo, mkVoice, parseABC, toABC } from '../../js/abc_studio/score.js';
-import { canTranspose, semitonesTo, transposeABC, transposeChord, transposeKey, transposeScore } from '../../js/abc_studio/transpose.js';
+import { canTranspose, planMove, semitonesTo, transposeABC, transposeChord, transposeKey, transposeScore } from '../../js/abc_studio/transpose.js';
 
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 const MAJOR = ['C', 'G', 'D', 'A', 'E', 'B', 'F#', 'F', 'Bb', 'Eb', 'Ab', 'Db'];
@@ -111,4 +111,110 @@ test('K:none moves by pitch and stays without a signature', () => {
   assert.equal(S.meta.K, 'none');
   assert.deepEqual(parseABC(toABC()).voices[0].notes.map(n => n.p), [62]);
   assert.equal(keyInfo('none').n, 0);
+});
+
+const H = 'X:1\nM:4/4\nL:1/4\n';
+function open(text) {
+  const r = parseABC(text);
+  S.meta = r.meta; S.voices = r.voices; S.chords = r.chords;
+  S.sourceABC = text; S.sourceNormalized = toABC();
+}
+const shown = () => toABC() === S.sourceNormalized ? S.sourceABC : toABC();
+function move(text, semis) {
+  open(text);
+  const plan = planMove(semis);
+  assert.equal(shown(), text, 'planning changes nothing');
+  if (plan.error) return plan.error;
+  plan.apply();
+  return shown();
+}
+
+test('an untouched score keeps its text, and the editor follows it', () => {
+  const source = read('docs/examples/aegukga-source.abc');
+  const moved = move(source, 3);
+  assert.equal(moved, transposeABC(source, 3));
+  assert.deepEqual(S.voices.map(v => v.notes.map(n => [n.s, n.d, n.p])), shifted(source, 3));
+  assert.equal(S.meta.K.trim(), 'C');
+  assert.deepEqual(S.chords, parseABC(moved).chords);
+  planMove(-3).apply();
+  assert.equal(shown(), source, 'a second move starts from the moved text');
+});
+
+test('a score without a signature is moved only when nothing in it would be lost', () => {
+  assert.equal(move(H + 'K:none\n% verse\nC4|\n% chorus\nD4|\n', 1), 'unsafe');
+  assert.equal(move(H + 'K:none\n% verse\n^C2D2|\n', 1), 'unsafe', 'no exception on accidentals');
+  open(H + 'K:none\n^C2D2|\n');
+  const saved = toABC();
+  assert.deepEqual(pitches(move(saved, 1)), shifted(saved, 1), 'a score saved by the editor still moves');
+  assert.match(move(H + 'K:none\n% verse\n^C2D2|\n', 12), /% verse\n\^c2d2\|/, 'an octave needs no respelling');
+});
+
+test('an edited score moves through the model', () => {
+  open(H + 'K:A\n"A"A4|\n');
+  S.meta.Q = { unit: [1, 4], bpm: 99 };
+  planMove(3).apply();
+  assert.match(toABC(), /K:C\n[\s\S]*"C"c4/);
+  S.meta.K = 'C ^F';
+  assert.deepEqual(planMove(2), { error: 'unsafe' });
+  assert.equal(transposeScore(S, 2), false);
+});
+
+test('a key change moves every voice by the same interval', () => {
+  const body = 'C4|[K:F]F4|\n';
+  assert.equal(move(H + 'K:C\nV: Vocal\n' + body + 'V: Ins\n' + body, 1),
+    H + 'K:Db\nV: Vocal\nD4|[K:Gb]G4|\nV: Ins\nD4|[K:Gb]G4|\n');
+  assert.equal(S.meta.K, 'Db');
+  // The simplest name for the first key can be impossible for a later one.
+  assert.match(move(H + 'K:C\nC4|[K:Ab]A4|\n', 1), /K:C#\nC4\|\[K:A\]A4\|/);
+  assert.equal(S.meta.K, 'C#');
+});
+
+test('part names and remarks between music lines are not notes', () => {
+  const text = 'X:1\nP:AB\nM:4/4\nL:1/4\nK:C\nP:A\nC4|\nN:a bad cab\nP:B\nD4|\n';
+  assert.deepEqual(parseABC(text).voices[0].notes.map(n => n.p), [60, 62]);
+  assert.equal(move(text, 2), 'X:1\nP:AB\nM:4/4\nL:1/4\nK:D\nP:A\nD4|\nN:a bad cab\nP:B\nE4|\n');
+});
+
+test('signatures that say more than a tonic and a mode are refused', () => {
+  for (const key of ['C ^F', 'D =c', 'Dexp ^f', 'clef=bass', 'G#']) {
+    assert.equal(transposeKey(key, 2), null, key);
+    assert.equal(move(H + `K:${key}\nF2G2|\n`, 2), 'unsafe', key);
+  }
+  assert.equal(transposeKey('C clef=bass', 2).key, 'D clef=bass');
+  assert.equal(transposeKey('A minor', 3).key, 'C minor');
+  assert.equal(transposeKey('C ^F', 12).key, 'C ^F');
+});
+
+test('grace notes count towards the end of the keyboard', () => {
+  assert.equal(move(H + "K:C\n{c'''}C4|\n", 1), 'range');
+  assert.equal(transposeABC(H + "K:C\n{c'''}C4|\n", 1), null);
+  assert.equal(move(H + "K:C\n{b''}C4|\n", 1), H + "K:Db\n{c'''}D4|\n");
+});
+
+test('every chord spelling the editor can play moves', () => {
+  for (const tail of ['', 'o', 'o7', '°', 'dim', 'dim7', 'ø', 'm7b5', 'm', '-', '-7', 'min7', 'mi7', 'm(maj7)', 'mM7', 'maj7', 'Maj7', 'ma7', 'M7', 'Δ', 'Δ7',
+    '+', 'aug', 'sus', 'sus2', '7sus4', '6', '6/9', 'm6/9', '69', '7', '7#9', '7(b9)', '7alt', '9', '11', '13', 'add9', '5', ':maj7', ':hdim7', '7omit3'])
+    for (const bass of ['', '/E']) assert.equal(transposeChord('C' + tail + bass, 2, 'C'), 'D' + tail + (bass && '/F#'));
+  assert.equal(transposeChord('(Am7)', 3, 'A'), '(Cm7)');
+  assert.equal(transposeChord('(C/E)', 2, 'C'), '(D/F#)');
+  for (const word of ['Coda', 'Bridge', 'Chorus', 'Break', 'Ending', 'D.C.', 'Fine', 'Drums', 'Guitar', 'Dom', 'Bass', 'Fade out'])
+    assert.equal(transposeChord(word, 3, 'A'), word);
+});
+
+test('chords in the editor follow the moved text', () => {
+  assert.equal(move(H + 'K:A\n% verse\n"A"A2"E/G#"B2|\n', 3), H + 'K:C\n% verse\n"C"c2"G/B"d2|\n');
+  assert.deepEqual(S.chords.map(c => c.text), ['C', 'G/B']);
+});
+
+test('an edited score stops at the end of the keyboard too', () => {
+  open(H + "K:C\nc'''4|\n");
+  S.meta.Q = { unit: [1, 4], bpm: 99 };
+  assert.deepEqual(planMove(1), { error: 'range' });
+});
+
+test('triple accidentals are never written', () => {
+  for (const key of MAJOR) for (let d = -12; d <= 12; d++) {
+    const moved = transposeABC(`${H}K:${key}\n^^C^^E__F__B|\n`, d);
+    if (moved !== null) assert.doesNotMatch(moved, /\^{3}|_{3}/, `${key} ${d}`);
+  }
 });

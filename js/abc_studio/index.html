@@ -283,7 +283,7 @@ import { MIC_ROLES, microphoneTarget, planMicrophoneTake, validateMicrophoneTake
    ABC 스튜디오 - ABC 표기법을 피아노롤로 열고 다시 ABC로 저장
    ========================================================= */
 import { PPQ, WHOLE, BASE, LETTERS, SHARP_ORDER, FLAT_ORDER, FIFTH, MODE, VCOLORS, DIMNOTE, LOMIDI, HIMIDI, NROWS, GL, GR, GC, GT, GB, SB, BASE_PX, BASE_ROW, NOTE_KO, BLACK, clamp, gcd, S, barTicks, unitTicks, secPerTick, keyInfo, scalePitchClasses, mkVoice, parseABC, lenStr, pitchStr, toABC, voiceBody } from "./score.js";
-import { semitonesTo, transposeABC, canTranspose, transposeScore } from "./transpose.js";
+import { semitonesTo, planMove } from "./transpose.js";
 import { detectPitch, renderMono16k, pitchTrack, medianFilter, scaleSet, snapToScale, trackToNotes } from "./pitch.js";
 /* ===================== 상태 조작 ===================== */
 function pushUndo(){
@@ -951,15 +951,13 @@ function setKey(v){
 $('keySel').onchange = e => setKey(e.target.value);
 function moveKey(semis){
   if(!S.voices.some(v => v.notes.length) && !S.chords.length){ flash('옮길 음이 없어요'); return; }
-  if(!canTranspose(S.voices, semis)){ flash('건반 끝을 벗어나서 더 옮길 수 없어요'); return; }
+  const plan = planMove(semis);
+  if(plan.error === 'range'){ flash('건반 끝을 벗어나서 더 옮길 수 없어요'); return; }
+  if(plan.error){ flash('이 악보는 옮기면 음이나 곡 구조 표시가 달라질 수 있어서 그대로 뒀어요'); return; }
   if(S.playing) stopPlay();
   pushUndo();
   const before = S.meta.K;
-  // An unedited score keeps its own text, so section comments survive the move.
-  const untouched = S.sourceABC && toABC() === S.sourceNormalized;
-  const text = untouched ? transposeABC(S.sourceABC, semis) : null;
-  transposeScore(S, semis);
-  if(text !== null){ S.sourceABC = text; S.sourceNormalized = toABC(); }
+  plan.apply();
   S.scrollY -= semis * S.rowH; clampScroll();
   syncKeySelect(); sync();
   const n = Math.abs(semis), dir = semis > 0 ? '위로' : '아래로';
